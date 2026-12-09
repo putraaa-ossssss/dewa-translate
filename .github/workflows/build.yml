@@ -1,0 +1,483 @@
+name: Build APK Dewa Translate
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Buat file proyek
+        run: |
+          mkdir -p app/src/main/java/com/dewa/translate
+          mkdir -p app/src/main/res/values
+          mkdir -p app/src/main/res/drawable
+          mkdir -p app/src/main/res/mipmap-anydpi-v26
+
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "DewaTranslate"
+          include(":app")
+          EOF
+
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
+
+          cat > gradle.properties <<'EOF'
+          android.useAndroidX=true
+          org.gradle.jvmargs=-Xmx3g
+          EOF
+
+          cat > app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.dewa.translate"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.dewa.translate"
+                  minSdk = 29
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+
+          dependencies {
+              implementation("com.google.mlkit:language-id:17.0.6")
+              implementation("com.google.mlkit:translate:17.0.3")
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.RECORD_AUDIO" />
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+
+              <application
+                  android:allowBackup="false"
+                  android:label="@string/app_name"
+                  android:icon="@mipmap/ic_launcher"
+                  android:roundIcon="@mipmap/ic_launcher"
+                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".TranslateService"
+                      android:exported="false"
+                      android:foregroundServiceType="mediaProjection" />
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/res/values/strings.xml <<'EOF'
+          <resources>
+              <string name="app_name">Dewa Translate</string>
+          </resources>
+          EOF
+
+          cat > app/src/main/res/drawable/ic_bg.xml <<'EOF'
+          <shape xmlns:android="http://schemas.android.com/apk/res/android"
+              android:shape="rectangle">
+              <gradient
+                  android:startColor="#7C4DFF"
+                  android:endColor="#00D4FF"
+                  android:angle="45" />
+          </shape>
+          EOF
+
+          cat > app/src/main/res/drawable/ic_fg.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <path
+                  android:fillColor="#FFFFFF"
+                  android:pathData="M38,32 H70 A8,8 0 0 1 78,40 V56 A8,8 0 0 1 70,64 H50 L38,74 V64 A8,8 0 0 1 30,56 V40 A8,8 0 0 1 38,32 Z" />
+              <path
+                  android:fillColor="#6C4DFF"
+                  android:pathData="M38.5,45 h3 v6 h-3 z M45.5,42 h3 v12 h-3 z M52.5,39 h3 v18 h-3 z M59.5,42 h3 v12 h-3 z M66.5,45 h3 v6 h-3 z" />
+          </vector>
+          EOF
+
+          cat > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@drawable/ic_bg" />
+              <foreground android:drawable="@drawable/ic_fg" />
+          </adaptive-icon>
+          EOF
+
+          cat > app/src/main/java/com/dewa/translate/MainActivity.kt <<'EOF'
+          package com.dewa.translate
+
+          import android.Manifest
+          import android.app.Activity
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.graphics.Color
+          import android.graphics.Typeface
+          import android.graphics.drawable.GradientDrawable
+          import android.media.projection.MediaProjectionManager
+          import android.net.Uri
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.text.InputType
+          import android.view.Gravity
+          import android.view.ViewGroup
+          import android.widget.Button
+          import android.widget.EditText
+          import android.widget.FrameLayout
+          import android.widget.LinearLayout
+          import android.widget.TextView
+          import android.widget.Toast
+
+          class MainActivity : Activity() {
+
+              private lateinit var keyInput: EditText
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  showWelcome()
+              }
+
+              private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+              private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+
+              private fun showWelcome() {
+                  val root = FrameLayout(this)
+                  root.setBackgroundColor(Color.parseColor("#0F0B2E"))
+                  val tv = TextView(this)
+                  tv.text = "Welcome from Dewa"
+                  tv.setTextColor(Color.WHITE)
+                  tv.textSize = 28f
+                  tv.typeface = Typeface.DEFAULT_BOLD
+                  tv.gravity = Gravity.CENTER
+                  tv.alpha = 0f
+                  root.addView(
+                      tv,
+                      FrameLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT,
+                          ViewGroup.LayoutParams.MATCH_PARENT
+                      )
+                  )
+                  setContentView(root)
+                  tv.animate().alpha(1f).setDuration(900).withEndAction {
+                      tv.postDelayed({ showMain() }, 1200)
+                  }.start()
+              }
+
+              private fun makeText(t: String, size: Float, color: String, bold: Boolean): TextView {
+                  val v = TextView(this)
+                  v.text = t
+                  v.textSize = size
+                  v.setTextColor(Color.parseColor(color))
+                  if (bold) v.typeface = Typeface.DEFAULT_BOLD
+                  v.setPadding(0, dp(8), 0, dp(8))
+                  return v
+              }
+
+              private fun makeButton(t: String, color: String, onClick: () -> Unit): Button {
+                  val b = Button(this)
+                  b.text = t
+                  b.isAllCaps = false
+                  b.setTextColor(Color.WHITE)
+                  val bg = GradientDrawable()
+                  bg.setColor(Color.parseColor(color))
+                  bg.cornerRadius = dp(16).toFloat()
+                  b.background = bg
+                  val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52))
+                  lp.topMargin = dp(12)
+                  b.layoutParams = lp
+                  b.setOnClickListener { onClick() }
+                  return b
+              }
+
+              private fun showMain() {
+                  val prefs = getSharedPreferences("p", 0)
+                  val root = LinearLayout(this)
+                  root.orientation = LinearLayout.VERTICAL
+                  root.setBackgroundColor(Color.parseColor("#0F0B2E"))
+                  root.setPadding(dp(24), dp(56), dp(24), dp(24))
+
+                  root.addView(makeText("Dewa Translate", 28f, "#FFFFFF", true))
+                  root.addView(makeText("Terjemahkan suara video apa pun ke bahasa Indonesia, tampil di layar mengambang.", 14f, "#B8B2E6", false))
+
+                  keyInput = EditText(this)
+                  keyInput.hint = "Tempel API key OpenAI di sini"
+                  keyInput.setHintTextColor(Color.parseColor("#7F79B3"))
+                  keyInput.setTextColor(Color.WHITE)
+                  keyInput.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                  keyInput.setText(prefs.getString("key", ""))
+                  root.addView(keyInput)
+
+                  root.addView(makeButton("1. Izinkan tampil di atas aplikasi lain", "#3A2F8F") {
+                      startActivity(
+                          Intent(
+                              Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                              Uri.parse("package:$packageName")
+                          )
+                      )
+                  })
+                  root.addView(makeButton("2. Mulai terjemahkan", "#7C4DFF") { startFlow() })
+                  root.addView(makeButton("Berhenti", "#C2385A") {
+                      stopService(Intent(this, TranslateService::class.java))
+                      toast("Dihentikan")
+                  })
+
+                  root.addView(makeText("Setelah menekan Mulai, buka video Anda. Teks terjemahan muncul di layar dan bisa digeser.", 13f, "#B8B2E6", false))
+                  setContentView(root)
+              }
+
+              private fun startFlow() {
+                  val key = keyInput.text.toString().trim()
+                  if (key.isEmpty()) {
+                      toast("Isi API key dulu")
+                      return
+                  }
+                  getSharedPreferences("p", 0).edit().putString("key", key).apply()
+                  if (!Settings.canDrawOverlays(this)) {
+                      toast("Izinkan tampil di atas aplikasi lain dulu (langkah 1)")
+                      return
+                  }
+                  if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                      requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
+                      return
+                  }
+                  val mpm = getSystemService(MediaProjectionManager::class.java)
+                  startActivityForResult(mpm.createScreenCaptureIntent(), 100)
+              }
+
+              override fun onRequestPermissionsResult(
+                  requestCode: Int,
+                  permissions: Array<out String>,
+                  grantResults: IntArray
+              ) {
+                  super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+                  if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                      startFlow()
+                  } else {
+                      toast("Izin rekam audio diperlukan")
+                  }
+              }
+
+              override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+                  super.onActivityResult(requestCode, resultCode, data)
+                  if (requestCode == 100 && resultCode == RESULT_OK && data != null) {
+                      val i = Intent(this, TranslateService::class.java)
+                      i.putExtra("code", resultCode)
+                      i.putExtra("data", data)
+                      startForegroundService(i)
+                      toast("Aktif! Buka video Anda.")
+                  }
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/dewa/translate/TranslateService.kt <<'EOF'
+          package com.dewa.translate
+
+          import android.app.Notification
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.Service
+          import android.content.Intent
+          import android.content.pm.ServiceInfo
+          import android.graphics.Color
+          import android.graphics.PixelFormat
+          import android.graphics.drawable.GradientDrawable
+          import android.media.AudioAttributes
+          import android.media.AudioFormat
+          import android.media.AudioPlaybackCaptureConfiguration
+          import android.media.AudioRecord
+          import android.media.projection.MediaProjection
+          import android.media.projection.MediaProjectionManager
+          import android.os.Handler
+          import android.os.IBinder
+          import android.os.Looper
+          import android.view.Gravity
+          import android.view.MotionEvent
+          import android.view.View
+          import android.view.WindowManager
+          import android.widget.LinearLayout
+          import android.widget.TextView
+          import com.google.mlkit.nl.languageid.LanguageIdentification
+          import com.google.mlkit.nl.translate.TranslateLanguage
+          import com.google.mlkit.nl.translate.Translation
+          import com.google.mlkit.nl.translate.Translator
+          import com.google.mlkit.nl.translate.TranslatorOptions
+          import org.json.JSONObject
+          import java.io.DataOutputStream
+          import java.net.HttpURLConnection
+          import java.net.URL
+          import java.nio.ByteBuffer
+          import java.nio.ByteOrder
+          import java.util.concurrent.Executors
+
+          class TranslateService : Service() {
+
+              private var projection: MediaProjection? = null
+              private var record: AudioRecord? = null
+              @Volatile private var running = false
+              private var wm: WindowManager? = null
+              private var overlay: View? = null
+              private lateinit var textView: TextView
+              private val main = Handler(Looper.getMainLooper())
+              private val worker = Executors.newSingleThreadExecutor()
+              private val langId = LanguageIdentification.getClient()
+              private val translators = mutableMapOf<String, Translator>()
+
+              override fun onBind(intent: Intent?): IBinder? = null
+
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  if (running) return START_NOT_STICKY
+
+                  val nm = getSystemService(NotificationManager::class.java)
+                  nm.createNotificationChannel(
+                      NotificationChannel("dewa", "Dewa Translate", NotificationManager.IMPORTANCE_LOW)
+                  )
+                  val n = Notification.Builder(this, "dewa")
+                      .setContentTitle("Dewa Translate aktif")
+                      .setContentText("Menerjemahkan audio ke bahasa Indonesia")
+                      .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                      .build()
+                  startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+
+                  val code = intent?.getIntExtra("code", 0) ?: 0
+                  val data = intent?.getParcelableExtra<Intent>("data")
+                  if (data == null) {
+                      stopSelf()
+                      return START_NOT_STICKY
+                  }
+
+                  val mpm = getSystemService(MediaProjectionManager::class.java)
+                  projection = mpm.getMediaProjection(code, data)
+                  projection?.registerCallback(object : MediaProjection.Callback() {
+                      override fun onStop() {
+                          stopSelf()
+                      }
+                  }, main)
+
+                  showOverlay()
+                  startCapture()
+                  return START_NOT_STICKY
+              }
+
+              private fun showOverlay() {
+                  val w = getSystemService(WindowManager::class.java)
+                  wm = w
+                  val d = resources.displayMetrics.density
+
+                  val box = LinearLayout(this)
+                  box.orientation = LinearLayout.HORIZONTAL
+                  box.gravity = Gravity.CENTER_VERTICAL
+                  val bg = GradientDrawable()
+                  bg.setColor(Color.parseColor("#E6141033"))
+                  bg.cornerRadius = 28 * d
+                  box.background = bg
+                  box.setPadding((16 * d).toInt(), (12 * d).toInt(), (12 * d).toInt(), (12 * d).toInt())
+
+                  textView = TextView(this)
+                  textView.text = "Mendengarkan..."
+                  textView.setTextColor(Color.WHITE)
+                  textView.textSize = 16f
+                  textView.maxLines = 5
+                  box.addView(
+                      textView,
+                      LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                  )
+
+                  val close = TextView(this)
+                  close.text = "  \u2715"
+                  close.setTextColor(Color.parseColor("#FF8FA3"))
+                  close.textSize = 20f
+                  close.setOnClickListener { stopSelf() }
+                  box.addView(close)
+
+                  val lp = WindowManager.LayoutParams(
+                      (resources.displayMetrics.widthPixels * 0.92).toInt(),
+                      WindowManager.LayoutParams.WRAP_CONTENT,
+                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                      PixelFormat.TRANSLUCENT
+                  )
+                  lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                  lp.y = (120 * d).toInt()
+
+                  var startY = 0
+                  var touchY = 0f
+                  box.setOnTouchListener { _, e ->
+                      when (e.action) {
+                          MotionEvent.ACTION_DOWN -> {
+                              startY = lp.y
+                              touchY = e.rawY
+                          }
+                          MotionEvent.ACTION_MOVE -> {
+                              lp.y = startY + (e.rawY - touchY).toInt()
+                              w.updateViewLayout(box, lp)
+                          }
+                      }
+                      true
+                  }
+
+                  w.addView(box, lp)
+                  overlay = box
+              }
+
+              private fun startCapture() {
+                  val proj = projection ?: return
+                  val cfg = AudioPlayback# dewa-translate
